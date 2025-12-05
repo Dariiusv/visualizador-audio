@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Spectro en tiempo real + Pitch Shifter + EQ</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header>
+    <h1> EspectroDarius</h1>
+  </header>
+
+  <main>
+    <section class="controls">
+      <label for="fileInput" class="file-label">
+        Cargar archivo de audio
+        <input id="fileInput" type="file" accept="audio/*" />
+      </label>
+
+      <div class="play-controls">
+        <button id="playBtn" disabled>▶️ Reproducir</button>
+        <button id="pauseBtn" disabled>⏸ Pausar</button>
+        <button id="stopBtn" disabled>⏹ Parar</button>
+      </div>
+    </section>
+
+    <section class="parameters">
+        <h3 class="param-title">Parámetros</h3>
+
+        <div class="sliders box">
+            <label for="pitchSlider">Pitch (semitonos): <output id="pitchVal">0.0</output>
+              <input id="pitchSlider" type="range" min="-12" max="12" value="0" step="0.1" />
+            </label>
+
+            <label for="pitchMode">Modo de pitch:
+              <select id="pitchMode">
+                <option value="playback">PlaybackRate (Cambia velocidad)</option>
+              </select>
+            </label>
+        </div>
+
+        <!-- EQ como botón colapsable estilo moderno -->
+        <button class="eq-button" id="eqHeader">🎚️ Ecualizador (EQ)</button>
+
+        <div class="collapsible-content" id="eqContent">
+            <div class="box">
+                <label for="filterType">Tipo de Filtro/EQ:
+                  <select id="filterType">
+                    <option value="none">Sin Ecualización</option>
+                    <option value="lowpass">Filtro Pasa-Bajos (LPF)</option>
+                    <option value="highpass">Filtro Pasa-Altos (HPF)</option>
+                    <option value="peaking">EQ Paramétrico (Peaking)</option>
+                    <option value="lowshelf">Low Shelf</option>
+                    <option value="highshelf">High Shelf</option>
+                  </select>
+                </label>
+            </div>
+
+            <div class="sliders box">
+                <label for="eqFreq">Frecuencia (Hz): <output id="eqFreqVal">1000</output>
+                  <input id="eqFreq" type="range" min="20" max="20000" value="1000" step="10" />
+                </label>
+
+                <label for="eqGain">Ganancia (dB): <output id="eqGainVal">0.0</output>
+                  <input id="eqGain" type="range" min="-40" max="40" value="0" step="0.1" />
+                </label>
+
+                <label for="eqQ">Factor Q: <output id="eqQVal">1.0</output>
+                  <input id="eqQ" type="range" min="0.1" max="10" value="1.0" step="0.1" />
+                </label>
+            </div>
+        </div>
+
+        <div class="sliders box">
+            <label for="fftSize">FFT Size (detalle):
+              <select id="fftSize">
+                <option value="512">512</option>
+                <option value="1024" selected>1024</option>
+                <option value="2048">2048</option>
+                <option value="4096">4096</option>
+              </select>
+            </label>
+
+            <label for="smoothing">Smoothing (suavizado): <output id="smoothVal">0.80</output>
+              <input id="smoothing" type="range" min="0" max="0.95" step="0.01" value="0.8" />
+            </label>
+        </div>
+
+        <div class="extra box">
+            <label for="spectroToggle">Mostrar espectrograma persistente:
+              <input id="spectroToggle" type="checkbox" />
+            </label>
+        </div>
+
+    </section>
+
+    <section class="visuals">
+      <canvas id="spectrumCanvas"></canvas>
+      <canvas id="spectrogramCanvas" style="display:none;"></canvas>
+    </section>
+
+    <section class="info">
+      <p id="status">Estado: esperando la carga de un archivo de audio...</p>
+    </section>
+  </main>
+
+  <footer>
+    <small>Desarrollado por Darío Simbaña</small>
+  </footer>
+
+  <script src="script.js"></script>
+</body>
+</html>
