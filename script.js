@@ -1,302 +1,419 @@
+/* --- CONFIGURACIÓN GLOBAL --- */
+let audioCtx;
+let sourceNode;
+let analyser;
+let mediaElement;
+let originalFileBuffer = null;
+
+// Nodos de efectos
+let eqFilters = [];
+let compressorNode;
+let limiterNode;
+
+// Frecuencias ISO Estándar
+const eqFrequencies = [31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+
+/* --- ELEMENTOS DEL DOM --- */
 const fileInput = document.getElementById('fileInput');
-const pitchSlider = document.getElementById('pitchSlider');
-const pitchVal = document.getElementById('pitchVal');
-const pitchMode = document.getElementById('pitchMode');
-const fftSizeSelect = document.getElementById('fftSize');
-const smoothingSlider = document.getElementById('smoothing');
-const smoothVal = document.getElementById('smoothVal');
-const spectroToggle = document.getElementById('spectroToggle');
-const spectrumCanvas = document.getElementById('spectrumCanvas');
-const spectrogramCanvas = document.getElementById('spectrogramCanvas');
+const fileNameDisplay = document.getElementById('fileNameDisplay');
+const canvas = document.getElementById('spectrumCanvas');
+const exportBtn = document.getElementById('exportBtn');
+const exportStatus = document.getElementById('exportStatus');
+
+// Botones transporte
 const playBtn = document.getElementById('playBtn');
 const pauseBtn = document.getElementById('pauseBtn');
 const stopBtn = document.getElementById('stopBtn');
-const status = document.getElementById('status');
-const eqHeader = document.getElementById('eqHeader');
-const eqContent = document.getElementById('eqContent');
-const filterTypeSelect = document.getElementById('filterType');
-const eqFreqSlider = document.getElementById('eqFreq');
-const eqFreqVal = document.getElementById('eqFreqVal');
-const eqGainSlider = document.getElementById('eqGain');
-const eqGainVal = document.getElementById('eqGainVal');
-const eqQSlider = document.getElementById('eqQ');
-const eqQVal = document.getElementById('eqQVal');
 
-let audioCtx = null;
-let sourceNode = null;
-let analyser = null;
-let eqNode = null;
-let mediaElement = null;
-let isPlaying = false;
-let animationFrameId = null;
-let spectroCtx = null;
-let currentSpectroX = 0;
+// Params Compresor
+const compParams = {
+    thresh: document.getElementById('compThresh'),
+    ratio: document.getElementById('compRatio'),
+    attack: document.getElementById('compAttack'),
+    release: document.getElementById('compRelease')
+};
+const compDisplays = {
+    thresh: document.getElementById('compThreshVal'),
+    ratio: document.getElementById('compRatioVal'),
+    attack: document.getElementById('compAttackVal'),
+    release: document.getElementById('compReleaseVal')
+};
 
-eqHeader && eqHeader.addEventListener("click", () => {
-  eqContent.classList.toggle("expanded");
+// Params Limitador
+const limiterThresh = document.getElementById('limiterThresh');
+const limiterDisplay = document.getElementById('limiterThreshVal');
+
+/* --- GENERACIÓN DEL EQ (DOM) --- */
+const eqContainer = document.getElementById('graphicEqContainer');
+const eqInputs = [];
+
+// Limpiamos el contenedor por si acaso
+eqContainer.innerHTML = '';
+
+eqFrequencies.forEach((freq, index) => {
+    const bandDiv = document.createElement('div');
+    bandDiv.className = 'eq-band';
+    const labelText = freq >= 1000 ? (freq/1000) + 'k' : freq;
+
+    bandDiv.innerHTML = `
+        <span class="gain-val" id="eqVal${index}">0</span>
+        <div class="slider-vertical-wrapper">
+            <input type="range" id="eqBand${index}" min="-12" max="12" value="0" step="0.1">
+        </div>
+        <span class="freq-label">${labelText}</span>
+    `;
+    eqContainer.appendChild(bandDiv);
+    
+    const input = bandDiv.querySelector('input');
+    const output = bandDiv.querySelector('.gain-val');
+    eqInputs.push(input);
+
+    input.addEventListener('input', (e) => {
+        const val = parseFloat(e.target.value);
+        output.textContent = (val > 0 ? '+' : '') + val.toFixed(1);
+        if(eqFilters[index]) eqFilters[index].gain.value = val;
+    });
 });
 
-function ensureAudioContext(){
-  if(!audioCtx){
-    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    analyser = audioCtx.createAnalyser();
-    eqNode = audioCtx.createBiquadFilter();
-    analyser.fftSize = parseInt(fftSizeSelect.value,10) || 1024;
-    analyser.smoothingTimeConstant = parseFloat(smoothingSlider.value) || 0.8;
-    spectroCtx = spectrogramCanvas.getContext('2d');
-    spectroCtx.imageSmoothingEnabled = false;
-    fitCanvases();
-    updateEqParameters(); // initial params
-  }
-  if(audioCtx.state === 'suspended') audioCtx.resume();
-}
-
-function fitCanvases(){
-  const parentWidth = Math.max(300, spectrumCanvas.parentElement.clientWidth || 600);
-  const dpr = Math.max(1, window.devicePixelRatio || 1);
-  const width = Math.floor(parentWidth * dpr);
-  const specH = Math.max(120, Math.floor(width * 0.3));
-  const spectroH = Math.max(80, Math.floor(width * 0.18));
-  spectrumCanvas.width = width;
-  spectrumCanvas.height = specH;
-  spectrogramCanvas.width = width;
-  spectrogramCanvas.height = spectroH;
-  spectrumCanvas.style.width = parentWidth + 'px';
-  spectrumCanvas.style.height = (specH / dpr) + 'px';
-  spectrogramCanvas.style.width = parentWidth + 'px';
-  spectrogramCanvas.style.height = (spectroH / dpr) + 'px';
-}
-
-// Rebuild or update connections depending on current filter type
-function buildGraph(){
-  if(!sourceNode) return;
-  try{ sourceNode.disconnect(); }catch(e){}
-  try{ eqNode.disconnect(); }catch(e){}
-  try{ analyser.disconnect(); }catch(e){}
-
-  const type = filterTypeSelect.value;
-  if(type === 'none'){
-    sourceNode.connect(analyser);
-  } else {
-    sourceNode.connect(eqNode);
-    eqNode.connect(analyser);
-  }
-
-  analyser.connect(audioCtx.destination);
-  // ensure pitch value is applied
-  applyPitch(Math.pow(2, parseFloat(pitchSlider.value || 0)/12));
-  status.textContent = 'Estado: listo';
-}
-
-// Update eq node params and reconnect if needed
-function updateEqParameters(){
-  if(!eqNode) return;
-
-  const type = filterTypeSelect.value;
-
-  if(type === 'none'){
-    eqNode.type = 'allpass';
-    eqFreqVal.textContent = Math.round(eqFreqSlider.value);
-    eqGainVal.textContent = parseFloat(eqGainSlider.value).toFixed(1);
-    eqQVal.textContent = parseFloat(eqQSlider.value).toFixed(1);
-    eqGainSlider.disabled = true;
-    eqQSlider.disabled = true;
-    // reconnect graph so source -> analyser directly
-    if(sourceNode) buildGraph();
-    return;
-  }
-
-  eqNode.type = type;
-  eqNode.frequency.value = parseFloat(eqFreqSlider.value);
-  eqNode.gain.value = parseFloat(eqGainSlider.value);
-  eqNode.Q.value = parseFloat(eqQSlider.value);
-
-  eqFreqVal.textContent = Math.round(eqNode.frequency.value);
-  eqGainVal.textContent = eqNode.gain.value.toFixed(1);
-  eqQVal.textContent = eqNode.Q.value.toFixed(1);
-
-  const isGainNeeded = type.includes('shelf') || type === 'peaking';
-  const isQNeeded = type === 'peaking' || type === 'notch' || type === 'bandpass';
-  eqGainSlider.disabled = !isGainNeeded;
-  eqQSlider.disabled = !isQNeeded;
-
-  // reconnect graph so source -> eq -> analyser
-  if(sourceNode) buildGraph();
-}
-
-function drawVisualization(){
-  if(!analyser) return;
-  const spectrumCtx = spectrumCanvas.getContext('2d');
-  const bufferLength = analyser.frequencyBinCount;
-  const dataArray = new Uint8Array(bufferLength);
-  analyser.getByteFrequencyData(dataArray);
-
-  spectrumCtx.fillStyle = '#010409';
-  spectrumCtx.fillRect(0,0,spectrumCanvas.width,spectrumCanvas.height);
-
-  const barWidth = Math.max(1, Math.floor((spectrumCanvas.width / bufferLength) * 1.6));
-  let x = 0;
-
-  for(let i=0;i<bufferLength;i++){
-    const barHeight = dataArray[i];
-    const hue = 240 - Math.floor((i / bufferLength) * 240);
-    spectrumCtx.fillStyle = `hsl(${hue},80%,${40 + (barHeight/255)*30}%)`;
-    spectrumCtx.fillRect(x, spectrumCanvas.height - barHeight, barWidth, barHeight);
-    x += barWidth + 1;
-  }
-
-  if(spectroToggle.checked) drawSpectrogramLine(dataArray, bufferLength);
-
-  if(isPlaying) animationFrameId = requestAnimationFrame(drawVisualization);
-}
-
-function drawSpectrogramLine(dataArray, bufferLength){
-  if(!spectroCtx) return;
-  const width = spectrogramCanvas.width;
-  const height = spectrogramCanvas.height;
-
-  if(currentSpectroX >= width){
-    const imageData = spectroCtx.getImageData(1,0,width-1,height);
-    spectroCtx.putImageData(imageData,0,0);
-    currentSpectroX = width - 1;
-  }
-
-  for(let i=0;i<bufferLength;i++){
-    const y = height - Math.floor((i / bufferLength) * height);
-    const amplitude = dataArray[i];
-    const brightness = amplitude / 255;
-    spectroCtx.fillStyle = `rgba(${Math.round(255*brightness)},${Math.round(120*brightness)},${Math.round(60*brightness)},${Math.max(0.06,brightness)})`;
-    spectroCtx.fillRect(currentSpectroX, y, 1, 1);
-  }
-
-  currentSpectroX++;
-}
-
-fileInput.addEventListener('change',(e)=>{
-  const file = e.target.files && e.target.files[0];
-  if(!file) return;
-
-  if(mediaElement){
-    try{ mediaElement.pause(); }catch(e){}
-    try{ mediaElement.remove(); }catch(e){}
-    mediaElement = null;
-    sourceNode = null;
-  }
-
-  mediaElement = new Audio(URL.createObjectURL(file));
-  mediaElement.crossOrigin = 'anonymous';
-  mediaElement.loop = false;
-  ensureAudioContext();
-
-  try{
-    sourceNode = audioCtx.createMediaElementSource(mediaElement);
-  }catch(err){
-    sourceNode = null;
-    status.textContent = 'Error: no se pudo crear la fuente de audio';
-    return;
-  }
-
-  // connect graph with current filter settings
-  buildGraph();
-
-  playBtn.disabled = false;
-  pauseBtn.disabled = true;
-  stopBtn.disabled = true;
-  status.textContent = `Estado: audio cargado (${file.name})`;
+document.getElementById('resetEqBtn').addEventListener('click', () => {
+    eqInputs.forEach(input => {
+        input.value = 0;
+        input.dispatchEvent(new Event('input'));
+    });
 });
 
-playBtn.addEventListener('click',async()=>{
-  if(!mediaElement) return;
-  ensureAudioContext();
+/* --- AUDIO ENGINE --- */
+function initAudio() {
+    if (!audioCtx) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    }
+    if (audioCtx.state === 'suspended') {
+        audioCtx.resume();
+    }
+    resizeCanvas();
+}
 
-  try{
-    // resume audio context (user gesture) and play media
-    if(audioCtx.state === 'suspended') await audioCtx.resume();
-    await mediaElement.play();
-    isPlaying = true;
+fileInput.addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+
+    // Resetear estados
+    fileNameDisplay.textContent = file.name.toUpperCase();
+    exportBtn.disabled = true;
     playBtn.disabled = true;
-    pauseBtn.disabled = false;
-    stopBtn.disabled = false;
-    status.textContent = 'Estado: reproduciendo';
-    cancelAnimationFrame(animationFrameId);
-    drawVisualization();
-  }catch(e){
-    console.error(e);
-    status.textContent = 'Error al reproducir (revisa la consola)';
-  }
+    exportStatus.textContent = "LOADING AUDIO...";
+    
+    try {
+        initAudio();
+
+        // 1. Configurar Reproductor (Streaming) - Esto es rápido
+        if (mediaElement) {
+            mediaElement.pause();
+            mediaElement.src = ""; // Liberar memoria
+            if(sourceNode) sourceNode.disconnect();
+        }
+        
+        const fileURL = URL.createObjectURL(file);
+        mediaElement = new Audio(fileURL);
+        
+        // IMPORTANTE: No usar crossOrigin para archivos locales/blob
+        // mediaElement.crossOrigin = "anonymous"; 
+        
+        sourceNode = audioCtx.createMediaElementSource(mediaElement);
+        
+        // Construimos la cadena de audio inmediatamente para poder escuchar
+        buildChain();
+
+        // Habilitar reproducción YA (no esperamos a la decodificación para exportar)
+        playBtn.disabled = false;
+        pauseBtn.disabled = true;
+        stopBtn.disabled = true;
+        
+        // 2. Preparar Exportación (Decoding) - Esto es lento y va en segundo plano
+        exportStatus.textContent = "PREPARING EXPORT...";
+        const arrayBuffer = await file.arrayBuffer();
+        
+        // Decodificamos
+        originalFileBuffer = await audioCtx.decodeAudioData(arrayBuffer);
+        
+        exportBtn.disabled = false;
+        exportStatus.textContent = "READY TO RENDER";
+
+    } catch (err) {
+        console.error(err);
+        fileNameDisplay.textContent = "ERROR LOADING FILE";
+        exportStatus.textContent = "CHECK CONSOLE";
+    }
 });
 
-pauseBtn.addEventListener('click',()=>{
-  if(!mediaElement) return;
-  mediaElement.pause();
-  isPlaying = false;
-  playBtn.disabled = false;
-  pauseBtn.disabled = true;
-  status.textContent = 'Estado: pausado';
-  cancelAnimationFrame(animationFrameId);
-});
+function buildChain() {
+    // Desconectar nodos antiguos si existen para evitar duplicación de señal
+    // Una forma simple es desconectar el destino del analyzer si existe
+    if(analyser) {
+        try { compressorNode.disconnect(); } catch(e){}
+    }
 
-stopBtn.addEventListener('click',()=>{
-  if(!mediaElement) return;
-  mediaElement.pause();
-  mediaElement.currentTime = 0;
-  isPlaying = false;
-  playBtn.disabled = false;
-  pauseBtn.disabled = true;
-  stopBtn.disabled = true;
-  status.textContent = 'Estado: detenido';
-  cancelAnimationFrame(animationFrameId);
-});
+    let prevNode = sourceNode;
+    eqFilters = [];
 
-pitchSlider.addEventListener('input',(e)=>{
-  const value = parseFloat(e.target.value);
-  pitchVal.textContent = value.toFixed(1);
-  applyPitch(Math.pow(2, value / 12));
-});
+    // 1. EQ
+    eqFrequencies.forEach((freq, i) => {
+        const filter = audioCtx.createBiquadFilter();
+        filter.type = 'peaking';
+        filter.frequency.value = freq;
+        filter.Q.value = 1.4;
+        filter.gain.value = parseFloat(eqInputs[i].value);
+        prevNode.connect(filter);
+        prevNode = filter;
+        eqFilters.push(filter);
+    });
 
-function applyPitch(ratio){
-  if(mediaElement){
-    mediaElement.playbackRate = ratio;
-  }
+    // 2. Compresor
+    compressorNode = audioCtx.createDynamicsCompressor();
+    updateCompressor(); // Aplicar valores actuales de la UI
+    prevNode.connect(compressorNode);
+    prevNode = compressorNode;
+
+    // 3. Limitador
+    limiterNode = audioCtx.createDynamicsCompressor();
+    updateLimiter(); // Aplicar valores actuales de la UI
+    prevNode.connect(limiterNode);
+    prevNode = limiterNode;
+
+    // 4. Analizador
+    analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 8192; 
+    analyser.smoothingTimeConstant = 0.85;
+    prevNode.connect(analyser);
+
+    // 5. Salida
+    analyser.connect(audioCtx.destination);
+
+    // Iniciar loop visual
+    drawSpectrum();
 }
 
-// If user changes pitch mode (we only have playback in this version), rebuild graph to reflect mode
-pitchMode.addEventListener('change',()=>{
-  if(!mediaElement) return;
-  const wasPlaying = isPlaying;
-  if(wasPlaying) pauseBtn.click();
-  buildGraph();
-  if(wasPlaying) playBtn.click();
+/* --- LOGIC UPDATES --- */
+function updateCompressor() {
+    if(!compressorNode) return;
+    const t = parseFloat(compParams.thresh.value);
+    const r = parseFloat(compParams.ratio.value);
+    const a = parseFloat(compParams.attack.value);
+    const rel = parseFloat(compParams.release.value);
+
+    compressorNode.threshold.value = t;
+    compressorNode.ratio.value = r;
+    compressorNode.attack.value = a / 1000;
+    compressorNode.release.value = rel / 1000;
+    
+    compDisplays.thresh.textContent = t + " dB";
+    compDisplays.ratio.textContent = r.toFixed(1) + ":1";
+    compDisplays.attack.textContent = a + " ms";
+    compDisplays.release.textContent = rel + " ms";
+}
+
+function updateLimiter() {
+    if(!limiterNode) return;
+    const t = parseFloat(limiterThresh.value);
+    limiterNode.threshold.value = t;
+    limiterNode.ratio.value = 20; 
+    limiterNode.attack.value = 0.001; 
+    limiterNode.release.value = 0.1;
+    
+    limiterDisplay.textContent = t.toFixed(1) + " dB";
+}
+
+// Event Listeners para cambios en tiempo real
+Object.values(compParams).forEach(el => el.addEventListener('input', updateCompressor));
+limiterThresh.addEventListener('input', updateLimiter);
+
+/* --- TRANSPORTE --- */
+playBtn.addEventListener('click', () => { 
+    if(audioCtx.state === 'suspended') audioCtx.resume();
+    mediaElement.play(); 
+    playBtn.disabled = true; pauseBtn.disabled = false; stopBtn.disabled = false;
+});
+pauseBtn.addEventListener('click', () => { 
+    mediaElement.pause(); 
+    playBtn.disabled = false; pauseBtn.disabled = true; 
+});
+stopBtn.addEventListener('click', () => { 
+    mediaElement.pause(); mediaElement.currentTime = 0; 
+    playBtn.disabled = false; pauseBtn.disabled = true; stopBtn.disabled = true; 
 });
 
-// wire EQ controls so UI & audio stay in sync
-filterTypeSelect.addEventListener('change', ()=>{
-  updateEqParameters();
-});
-eqFreqSlider.addEventListener('input', ()=>{
-  updateEqParameters();
-});
-eqGainSlider.addEventListener('input', ()=>{
-  updateEqParameters();
-});
-eqQSlider.addEventListener('input', ()=>{
-  updateEqParameters();
+/* --- VISUALIZADOR PRO --- */
+let canvasCtx = canvas.getContext('2d');
+
+function resizeCanvas() {
+    const dpr = window.devicePixelRatio || 1;
+    const wrapper = canvas.parentElement;
+    if(wrapper) {
+        const rect = wrapper.getBoundingClientRect();
+        canvas.width = rect.width * dpr;
+        canvas.height = rect.height * dpr;
+        canvasCtx.scale(dpr, dpr);
+    }
+}
+window.addEventListener('resize', resizeCanvas);
+
+function drawSpectrum() {
+    requestAnimationFrame(drawSpectrum);
+    if(!analyser) return;
+
+    const bufferLength = analyser.frequencyBinCount;
+    const dataArray = new Uint8Array(bufferLength);
+    analyser.getByteFrequencyData(dataArray);
+
+    const width = canvas.width / (window.devicePixelRatio || 1);
+    const height = canvas.height / (window.devicePixelRatio || 1);
+
+    // Fondo
+    canvasCtx.fillStyle = '#000';
+    canvasCtx.fillRect(0, 0, width, height);
+
+    // Rejilla
+    canvasCtx.lineWidth = 1;
+    canvasCtx.strokeStyle = '#222';
+    canvasCtx.beginPath();
+    for(let i=1; i<4; i++) {
+        let y = (height/4) * i;
+        canvasCtx.moveTo(0, y); canvasCtx.lineTo(width, y);
+    }
+    canvasCtx.stroke();
+
+    // Curva
+    canvasCtx.beginPath();
+    canvasCtx.strokeStyle = '#00f0ff';
+    canvasCtx.lineWidth = 2;
+
+    for (let i = 0; i < bufferLength; i++) {
+        if(i === 0) continue; 
+
+        const value = dataArray[i];
+        const percent = value / 255;
+        const y = height - (percent * height);
+        
+        // Log Scale
+        const logIndex = Math.log10(i) / Math.log10(bufferLength);
+        const x = logIndex * width;
+
+        if (i === 1) canvasCtx.moveTo(x, y);
+        else canvasCtx.lineTo(x, y);
+    }
+
+    canvasCtx.stroke();
+
+    // Relleno
+    canvasCtx.lineTo(width, height);
+    canvasCtx.lineTo(0, height);
+    canvasCtx.closePath();
+    const grad = canvasCtx.createLinearGradient(0, 0, 0, height);
+    grad.addColorStop(0, 'rgba(0, 240, 255, 0.5)'); 
+    grad.addColorStop(1, 'rgba(189, 0, 255, 0.1)');
+    canvasCtx.fillStyle = grad;
+    canvasCtx.fill();
+}
+
+/* --- EXPORTAR --- */
+exportBtn.addEventListener('click', async () => {
+    if(!originalFileBuffer) return;
+    exportStatus.textContent = "RENDERING...";
+    exportBtn.disabled = true;
+
+    try {
+        const offlineCtx = new OfflineAudioContext(
+            originalFileBuffer.numberOfChannels,
+            originalFileBuffer.length,
+            originalFileBuffer.sampleRate
+        );
+
+        const source = offlineCtx.createBufferSource();
+        source.buffer = originalFileBuffer;
+        let prevNode = source;
+
+        // Recrear cadena EQ
+        eqFrequencies.forEach((freq, i) => {
+            const filter = offlineCtx.createBiquadFilter();
+            filter.type = 'peaking';
+            filter.frequency.value = freq;
+            filter.Q.value = 1.4;
+            filter.gain.value = parseFloat(eqInputs[i].value);
+            prevNode.connect(filter);
+            prevNode = filter;
+        });
+
+        // Recrear Compresor
+        const comp = offlineCtx.createDynamicsCompressor();
+        comp.threshold.value = parseFloat(compParams.thresh.value);
+        comp.ratio.value = parseFloat(compParams.ratio.value);
+        comp.attack.value = parseFloat(compParams.attack.value) / 1000;
+        comp.release.value = parseFloat(compParams.release.value) / 1000;
+        prevNode.connect(comp);
+        prevNode = comp;
+
+        // Recrear Limitador
+        const limit = offlineCtx.createDynamicsCompressor();
+        limit.threshold.value = parseFloat(limiterThresh.value);
+        limit.ratio.value = 20;
+        limit.attack.value = 0.001;
+        limit.release.value = 0.1;
+        prevNode.connect(limit);
+        prevNode = limit;
+
+        prevNode.connect(offlineCtx.destination);
+        
+        source.start(0);
+        const renderedBuffer = await offlineCtx.startRendering();
+        
+        exportStatus.textContent = "SAVING WAV...";
+        downloadWav(renderedBuffer);
+        
+        exportStatus.textContent = "COMPLETED";
+        exportBtn.disabled = false;
+    } catch (e) {
+        console.error(e);
+        exportStatus.textContent = "EXPORT FAILED";
+        exportBtn.disabled = false;
+    }
 });
 
-// fft & smoothing controls
-fftSizeSelect.addEventListener('change', ()=>{ if(analyser) analyser.fftSize = parseInt(fftSizeSelect.value,10); });
-smoothingSlider.addEventListener('input', (e)=>{ const v = parseFloat(e.target.value); smoothVal.textContent = v.toFixed(2); if(analyser) analyser.smoothingTimeConstant = v; });
+function downloadWav(buffer) {
+    const wavBlob = bufferToWave(buffer, buffer.length);
+    const url = URL.createObjectURL(wavBlob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Master_Darius_${new Date().getTime()}.wav`;
+    a.click();
+}
 
-// spectrogram toggle
-spectroToggle.addEventListener('change', (e)=>{
-  const checked = e.target.checked;
-  spectrogramCanvas.style.display = checked ? 'block' : 'none';
-  if(checked && spectroCtx) spectroCtx.clearRect(0,0,spectrogramCanvas.width,spectrogramCanvas.height);
-  currentSpectroX = 0;
-});
+function bufferToWave(abuffer, len) {
+    let numOfChan = abuffer.numberOfChannels,
+        length = len * numOfChan * 2 + 44,
+        buffer = new ArrayBuffer(length),
+        view = new DataView(buffer),
+        channels = [], i, sample,
+        offset = 0,
+        pos = 0;
 
-// handle resize
-window.addEventListener('resize', ()=>{ fitCanvases(); });
+    function setUint16(data) { view.setUint16(pos, data, true); pos += 2; }
+    function setUint32(data) { view.setUint32(pos, data, true); pos += 4; }
 
-// init on load
-window.addEventListener('load', ()=>{ fitCanvases(); ensureAudioContext(); updateEqParameters(); });
+    setUint32(0x46464952); setUint32(length - 8); setUint32(0x45564157);
+    setUint32(0x20746d66); setUint32(16); setUint16(1); setUint16(numOfChan);
+    setUint32(abuffer.sampleRate); setUint32(abuffer.sampleRate * 2 * numOfChan);
+    setUint16(numOfChan * 2); setUint16(16); setUint32(0x61746164); setUint32(length - pos - 4);
+
+    for(i = 0; i < abuffer.numberOfChannels; i++) channels.push(abuffer.getChannelData(i));
+
+    while(pos < len) {
+        for(i = 0; i < numOfChan; i++) {
+            sample = Math.max(-1, Math.min(1, channels[i][pos]));
+            sample = (0.5 + sample < 0 ? sample * 32768 : sample * 32767)|0;
+            view.setInt16(44 + offset, sample, true);
+            offset += 2;
+        }
+        pos++;
+    }
+    return new Blob([buffer], {type: "audio/wav"});
+}
